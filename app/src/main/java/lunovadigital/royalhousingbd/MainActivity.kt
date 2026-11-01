@@ -121,14 +121,22 @@ class MainActivity : ComponentActivity() {
     }
     private var filePathCallback: ValueCallback<Array<Uri>>? = null
 
+    /** First real page to load after the cold-start skeleton shell; null once it has loaded. */
+    private var coldStartTarget: String? = null
+    private var shellShown = false
+
     private val backCallback = object : OnBackPressedCallback(false) {
         override fun handleOnBackPressed() {
+            if (!canGoBackInApp()) {
+                isEnabled = false
+                return onBackPressedDispatcher.onBackPressed()
+            }
             val history = webView.copyBackForwardList()
             val previous = history.getItemAtIndex(history.currentIndex - 1)?.url ?: return
             // Slide the previous page's skeleton in right away; the real page fills it.
             // goBackOrForward(-1), not goBack(): goBack() may skip entries Chromium deems
             // "skippable" (no user gesture), landing somewhere other than the skeleton
-            // we drew.
+            // we drew, or on the cold-start shell.
             showSkeleton(previous, "back") { webView.goBackOrForward(-1) }
         }
     }
@@ -188,7 +196,7 @@ class MainActivity : ComponentActivity() {
         getSystemService<ConnectivityManager>()?.registerDefaultNetworkCallback(networkCallback)
 
         if (savedInstanceState == null || webView.restoreState(savedInstanceState) == null) {
-            load(intent?.data?.takeIf(::isOwnUrl)?.toString() ?: HOME_URL)
+            loadShell(intent?.data?.takeIf(::isOwnUrl)?.toString() ?: HOME_URL)
         } else {
             firstContentShown = true
         }
@@ -282,6 +290,7 @@ class MainActivity : ComponentActivity() {
 
         override fun onPageCommitVisible(view: WebView, url: String?) {
             view.evaluateJavascript(PAGE_SCRIPT, null)
+            if (inShell()) return // the shell reports when it has painted (Bridge.shellReady)
             handler.removeCallbacks(stallTimeout)
             if (!mainFrameError) markContentShown()
         }
@@ -298,10 +307,18 @@ class MainActivity : ComponentActivity() {
             markContentShown()
             CookieManager.getInstance().flush()
 
+            val target = coldStartTarget ?: return
+            if (!shellShown) {
+                // The skeleton shell is on screen; now fetch the real page behind it.
+                shellShown = true
+                load(target)
+            } else if (!mainFrameError) {
+                coldStartTarget = null // first real page is in
+            }
         }
 
         override fun doUpdateVisitedHistory(view: WebView, url: String?, isReload: Boolean) {
-            backCallback.isEnabled = view.canGoBack()
+            backCallback.isEnabled = canGoBackInApp()
         }
 
         override fun onReceivedError(
@@ -324,7 +341,7 @@ class MainActivity : ComponentActivity() {
         override fun onProgressChanged(view: WebView, newProgress: Int) {
             if (newProgress < 100 && !progress.isVisible && !swipe.isRefreshing) showProgress(true)
             progress.setProgress(newProgress, true)
-            if (newProgress >= 80 && !mainFrameError) markContentShown()
+            if (newProgress >= 80 && !mainFrameError && !inShell()) markContentShown()
         }
 
         override fun onShowFileChooser(
@@ -351,6 +368,12 @@ class MainActivity : ComponentActivity() {
             val topColor = parseCssColor(top) ?: return
             val bottomColor = parseCssColor(bottom) ?: topColor
             runOnUiThread { if (!errorView.isVisible) tintSystemBars(topColor, bottomColor) }
+        }
+
+        /** The cold-start shell has painted its skeleton: the splash can go. */
+        @JavascriptInterface
+        fun shellReady() {
+            runOnUiThread { markContentShown() }
         }
     }
 
@@ -390,6 +413,31 @@ class MainActivity : ComponentActivity() {
         webView.loadUrl(url)
     }
 
+    /**
+     * Cold start: show a local page with the target page's skeleton (plus skeleton
+     * header and tab bar) instantly, then load the real page behind it. It uses the
+     * site's origin so it can read the site's saved light/dark choice.
+     */
+    private fun loadShell(target: String) {
+        coldStartTarget = target
+        shellShown = false
+        val html = rawText(R.raw.shell)
+            .replace("/*SKELETON_JS*/", rawText(R.raw.skeleton))
+            .replace("/*TARGET_URL*/", JSONObject.quote(target))
+        webView.loadDataWithBaseURL(HOME_URL, html, "text/html", "utf-8", null)
+    }
+
+    /**
+     * Back stays in the app only while there is a real page behind, never the shell.
+     * (WebView applies clearHistory() lazily at the *next* navigation, wiping the page
+     * we came from too, so the shell entry is skipped here instead.)
+     */
+    private fun canGoBackInApp(): Boolean {
+        val history = webView.copyBackForwardList()
+        val first = if (history.size > 0 && history.getItemAtIndex(0).url.startsWith("data:")) 1 else 0
+        return history.currentIndex > first
+    }
+
     /** Lays [url]'s skeleton over the current page (see res/raw/skeleton.js), then runs [then]. */
     private fun showSkeleton(url: String, motion: String, then: () -> Unit) {
         webView.evaluateJavascript(
@@ -400,6 +448,9 @@ class MainActivity : ComponentActivity() {
     private fun hideSkeleton() {
         webView.evaluateJavascript("window.__rhSkeleton && __rhSkeleton.hide()", null)
     }
+
+    /** True while the cold-start shell itself is loading (before the real page is requested). */
+    private fun inShell() = coldStartTarget != null && !shellShown
 
     private fun rawText(id: Int) = resources.openRawResource(id).bufferedReader().use { it.readText() }
 
@@ -436,7 +487,7 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun retry() {
-        val url = webView.url?.takeUnless { it.isEmpty() || it == "about:blank" }
+        val url = coldStartTarget ?: webView.url?.takeUnless { it.isEmpty() || it == "about:blank" }
         if (url == null) {
             errorView.isVisible = false
             return load(HOME_URL)
@@ -444,7 +495,7 @@ class MainActivity : ComponentActivity() {
         // Skeleton first, then reveal it from under the error screen.
         showSkeleton(url, "none") {
             errorView.isVisible = false
-            if (url != webView.url) {
+            if (coldStartTarget != null || url != webView.url) {
                 load(url)
             } else {
                 navigationStarted()

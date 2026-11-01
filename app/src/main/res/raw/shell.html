@@ -1,0 +1,27 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<!-- Cold-start shell: shown instantly while the first real page downloads.
+     Loaded with the site's origin as base URL, so it can read the site's saved
+     light/dark choice. Tokens mirror the site's emerald theme. -->
+<script>
+  try { document.documentElement.dataset.mode = localStorage.getItem('rh-mode') === 'dark' ? 'dark' : 'light'; }
+  catch (e) { document.documentElement.dataset.mode = 'light'; }
+</script>
+<style>
+  :root { --color-page:#f7f4ee; --color-surface:#fff; --color-line:#e6dfd2; --color-fill:#efeae0; --color-fg:#1f2a26; --color-fab:#e11d2a; }
+  :root[data-mode=dark] { --color-page:#0b100e; --color-surface:#131a17; --color-line:#26322d; --color-fill:#1a2320; --color-fg:#ece6d8; }
+  html, body { margin: 0; background: var(--color-page); }
+</style>
+<script>/*SKELETON_JS*/</script>
+</head>
+<body>
+<script>
+  __rhSkeleton.show(/*TARGET_URL*/, 'none');
+  // Tell the app once the skeleton is actually on screen, so the splash hands over seamlessly.
+  requestAnimationFrame(function () { requestAnimationFrame(function () { window.AppBridge && AppBridge.shellReady(); }); });
+</script>
+</body>
+</html>
