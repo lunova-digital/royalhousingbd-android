@@ -52,6 +52,8 @@ class MainActivity : ComponentActivity() {
         private const val HOME_URL = "https://rs.lunovadigital.net/"
         private const val HOST = "rs.lunovadigital.net"
         private const val SPLASH_MAX_MS = 4_000L
+        // With a VPN up, "offline" requests hang instead of failing fast; give up after this.
+        private const val STALL_TIMEOUT_MS = 20_000L
 
         /**
          * Runs on every page: removes the web "tap flash" so touches feel native, and
@@ -83,12 +85,12 @@ class MainActivity : ComponentActivity() {
                   if (top + bottom !== last) { last = top + bottom; AppBridge.setBarColors(top, bottom); }
                 } catch (e) {}
               }
+              function schedule() { if (!queued) { queued = true; requestAnimationFrame(report); } }
               report();
               addEventListener('scroll', schedule, { passive: true, capture: true });
               addEventListener('resize', schedule);
               addEventListener('load', schedule);
               new MutationObserver(schedule).observe(document.documentElement,
-              function schedule() { if (!queued) { queued = true; requestAnimationFrame(report); } }
                 { attributes: true, attributeFilter: ['class', 'data-mode', 'data-theme', 'style'] });
               matchMedia('(prefers-color-scheme: dark)').addEventListener('change', schedule);
               setTimeout(schedule, 600);
@@ -97,11 +99,11 @@ class MainActivity : ComponentActivity() {
     }
 
     private lateinit var root: FrameLayout
-    private lateinit var webView: WebView
-    private lateinit var swipe: SwipeRefreshLayout
     private lateinit var content: FrameLayout
     private lateinit var statusScrim: View
     private lateinit var navScrim: View
+    private lateinit var webView: WebView
+    private lateinit var swipe: SwipeRefreshLayout
     private lateinit var progress: ProgressBar
     private lateinit var errorView: View
 
@@ -109,6 +111,12 @@ class MainActivity : ComponentActivity() {
     private val startedAt = SystemClock.uptimeMillis()
     private var firstContentShown = false
     private var mainFrameError = false
+    private var loading = false
+    private val stallTimeout = Runnable {
+        webView.stopLoading()
+        mainFrameError = true
+        showError()
+    }
     private var filePathCallback: ValueCallback<Array<Uri>>? = null
 
     private val backCallback = object : OnBackPressedCallback(false) {
@@ -126,9 +134,15 @@ class MainActivity : ComponentActivity() {
         }
 
     private val networkCallback = object : ConnectivityManager.NetworkCallback() {
-        override fun onAvailable(network: Network) {
-            // Came back online while the error screen is showing: retry automatically.
-            handler.post { if (errorView.isVisible) retry() }
+        // Came back online while the error screen is showing: retry automatically.
+        override fun onAvailable(network: Network) = retryIfStuck()
+
+        override fun onCapabilitiesChanged(network: Network, caps: NetworkCapabilities) {
+            if (caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)) retryIfStuck()
+        }
+
+        private fun retryIfStuck() {
+            handler.post { if (errorView.isVisible && !loading) retry() }
         }
     }
 
@@ -148,6 +162,9 @@ class MainActivity : ComponentActivity() {
         setContentView(R.layout.activity_main)
 
         root = findViewById(R.id.root)
+        content = findViewById(R.id.content)
+        statusScrim = findViewById(R.id.status_scrim)
+        navScrim = findViewById(R.id.nav_scrim)
         webView = findViewById(R.id.web)
         swipe = findViewById(R.id.swipe)
         progress = findViewById(R.id.progress)
@@ -161,10 +178,7 @@ class MainActivity : ComponentActivity() {
         getSystemService<ConnectivityManager>()?.registerDefaultNetworkCallback(networkCallback)
 
         if (savedInstanceState == null || webView.restoreState(savedInstanceState) == null) {
-            webView.loadUrl(intent?.data?.takeIf(::isOwnUrl)?.toString() ?: HOME_URL)
-        content = findViewById(R.id.content)
-        statusScrim = findViewById(R.id.status_scrim)
-        navScrim = findViewById(R.id.nav_scrim)
+            load(intent?.data?.takeIf(::isOwnUrl)?.toString() ?: HOME_URL)
         } else {
             firstContentShown = true
         }
@@ -189,7 +203,10 @@ class MainActivity : ComponentActivity() {
         swipe.setColorSchemeColors(getColor(R.color.gold))
         swipe.setProgressBackgroundColorSchemeColor(getColor(R.color.bg))
         swipe.setOnChildScrollUpCallback { _, _ -> webView.scrollY > 0 }
-        swipe.setOnRefreshListener { webView.reload() }
+        swipe.setOnRefreshListener {
+            navigationStarted()
+            webView.reload()
+        }
     }
 
     @SuppressLint("SetJavaScriptEnabled")
@@ -231,22 +248,27 @@ class MainActivity : ComponentActivity() {
     private inner class Client : WebViewClient() {
         override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean {
             val uri = request.url
-            if (isOwnUrl(uri)) return false
+            if (isOwnUrl(uri)) {
+                if (request.isForMainFrame) navigationStarted()
+                return false
+            }
             openExternal(uri)
             return true
         }
 
         override fun onPageStarted(view: WebView, url: String?, favicon: Bitmap?) {
-            mainFrameError = false
-            showProgress(true)
+            navigationStarted()
         }
 
         override fun onPageCommitVisible(view: WebView, url: String?) {
+            handler.removeCallbacks(stallTimeout)
             view.evaluateJavascript(PAGE_SCRIPT, null)
             if (!mainFrameError) markContentShown()
         }
 
         override fun onPageFinished(view: WebView, url: String?) {
+            loading = false
+            handler.removeCallbacks(stallTimeout)
             swipe.isRefreshing = false
             showProgress(false)
             if (!mainFrameError) {
@@ -265,6 +287,7 @@ class MainActivity : ComponentActivity() {
             view: WebView, request: WebResourceRequest, error: WebResourceError
         ) {
             if (!request.isForMainFrame) return
+            handler.removeCallbacks(stallTimeout)
             mainFrameError = true
             showError()
         }
@@ -278,6 +301,7 @@ class MainActivity : ComponentActivity() {
 
     private inner class Chrome : WebChromeClient() {
         override fun onProgressChanged(view: WebView, newProgress: Int) {
+            if (newProgress < 100 && !progress.isVisible && !swipe.isRefreshing) showProgress(true)
             progress.setProgress(newProgress, true)
             if (newProgress >= 80 && !mainFrameError) markContentShown()
         }
@@ -328,11 +352,29 @@ class MainActivity : ComponentActivity() {
         firstContentShown = true
     }
 
+    /**
+     * WebView only calls onPageStarted once the response arrives, so loading feedback
+     * starts here instead: as soon as we (or the page) kick off a main-frame navigation.
+     */
+    private fun navigationStarted() {
+        loading = true
+        mainFrameError = false
+        showProgress(true)
+        handler.removeCallbacks(stallTimeout)
+        handler.postDelayed(stallTimeout, STALL_TIMEOUT_MS)
+    }
+
+    private fun load(url: String) {
+        navigationStarted()
+        webView.loadUrl(url)
+    }
+
     private fun showProgress(show: Boolean) {
         if (show) {
+            if (progress.isVisible && progress.alpha == 1f) return
             progress.animate().cancel()
             progress.alpha = 1f
-            progress.progress = 0
+            progress.progress = 5
             // The pull-to-refresh spinner already signals loading.
             progress.isVisible = !swipe.isRefreshing
         } else {
@@ -352,6 +394,7 @@ class MainActivity : ComponentActivity() {
         )
         tintSystemBars(getColor(R.color.bg))
         errorView.isVisible = true
+        loading = false
         swipe.isRefreshing = false
         showProgress(false)
         markContentShown()
@@ -360,7 +403,12 @@ class MainActivity : ComponentActivity() {
     private fun retry() {
         errorView.isVisible = false
         val url = webView.url
-        if (url.isNullOrEmpty() || url == "about:blank") webView.loadUrl(HOME_URL) else webView.reload()
+        if (url.isNullOrEmpty() || url == "about:blank") {
+            load(HOME_URL)
+        } else {
+            navigationStarted()
+            webView.reload()
+        }
     }
 
     private fun isOnline(): Boolean {
@@ -404,7 +452,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
-        intent.data?.takeIf(::isOwnUrl)?.let { webView.loadUrl(it.toString()) }
+        intent.data?.takeIf(::isOwnUrl)?.let { load(it.toString()) }
     }
 
     override fun onSaveInstanceState(outState: Bundle) {
@@ -415,6 +463,7 @@ class MainActivity : ComponentActivity() {
     override fun onResume() {
         super.onResume()
         webView.onResume()
+        if (errorView.isVisible && !loading) retry()
     }
 
     override fun onPause() {
