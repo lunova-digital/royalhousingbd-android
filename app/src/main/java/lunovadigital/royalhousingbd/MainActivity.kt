@@ -41,6 +41,7 @@ import androidx.core.view.ViewCompat
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.isVisible
+import androidx.core.view.updateLayoutParams
 import androidx.swiperefreshlayout.widget.SwipeRefreshLayout
 import androidx.webkit.WebSettingsCompat
 import androidx.webkit.WebViewFeature
@@ -54,8 +55,9 @@ class MainActivity : ComponentActivity() {
 
         /**
          * Runs on every page: removes the web "tap flash" so touches feel native, and
-         * reports the page background colour (also when the site toggles light/dark)
-         * so the system bars can blend in with the page.
+         * reports the colours showing at the top and bottom edges of the viewport
+         * (re-sampled on scroll, resize and light/dark switches) so the system bars
+         * blend into whatever header / bottom nav the page is showing.
          */
         private val PAGE_SCRIPT = """
             (function () {
@@ -63,19 +65,33 @@ class MainActivity : ComponentActivity() {
               var s = document.createElement('style');
               s.textContent = '*{-webkit-tap-highlight-color:transparent}';
               (document.head || document.documentElement).appendChild(s);
-              function report() {
-                try {
-                  var el = document.body || document.documentElement;
+              function opaqueBg(el) {
+                for (; el && el.nodeType === 1; el = el.parentElement) {
                   var c = getComputedStyle(el).backgroundColor;
-                  if (!c || c === 'rgba(0, 0, 0, 0)' || c === 'transparent')
-                    c = getComputedStyle(document.documentElement).backgroundColor;
-                  AppBridge.setPageColor(c);
+                  var m = c && c.match(/[\d.]+/g);
+                  if (m && (m.length < 4 || +m[3] > 0.9)) return c;
+                }
+                return getComputedStyle(document.body || document.documentElement).backgroundColor;
+              }
+              var queued = false, last = '';
+              function report() {
+                queued = false;
+                try {
+                  var x = innerWidth / 2;
+                  var top = opaqueBg(document.elementFromPoint(x, 1));
+                  var bottom = opaqueBg(document.elementFromPoint(x, innerHeight - 2));
+                  if (top + bottom !== last) { last = top + bottom; AppBridge.setBarColors(top, bottom); }
                 } catch (e) {}
               }
               report();
-              new MutationObserver(report).observe(document.documentElement,
+              addEventListener('scroll', schedule, { passive: true, capture: true });
+              addEventListener('resize', schedule);
+              addEventListener('load', schedule);
+              new MutationObserver(schedule).observe(document.documentElement,
+              function schedule() { if (!queued) { queued = true; requestAnimationFrame(report); } }
                 { attributes: true, attributeFilter: ['class', 'data-mode', 'data-theme', 'style'] });
-              window.matchMedia('(prefers-color-scheme: dark)').addEventListener('change', report);
+              matchMedia('(prefers-color-scheme: dark)').addEventListener('change', schedule);
+              setTimeout(schedule, 600);
             })();
         """.trimIndent()
     }
@@ -83,6 +99,9 @@ class MainActivity : ComponentActivity() {
     private lateinit var root: FrameLayout
     private lateinit var webView: WebView
     private lateinit var swipe: SwipeRefreshLayout
+    private lateinit var content: FrameLayout
+    private lateinit var statusScrim: View
+    private lateinit var navScrim: View
     private lateinit var progress: ProgressBar
     private lateinit var errorView: View
 
@@ -143,20 +162,25 @@ class MainActivity : ComponentActivity() {
 
         if (savedInstanceState == null || webView.restoreState(savedInstanceState) == null) {
             webView.loadUrl(intent?.data?.takeIf(::isOwnUrl)?.toString() ?: HOME_URL)
+        content = findViewById(R.id.content)
+        statusScrim = findViewById(R.id.status_scrim)
+        navScrim = findViewById(R.id.nav_scrim)
         } else {
             firstContentShown = true
         }
     }
 
     // Keep content clear of the status bar, navigation bar, cutouts and keyboard,
-    // while the root background (tinted to the page colour) fills behind the bars.
+    // while the scrims (tinted to the page's edge colours) fill behind the bars.
     private fun applyInsets() {
-        ViewCompat.setOnApplyWindowInsetsListener(root) { v, insets ->
+        ViewCompat.setOnApplyWindowInsetsListener(root) { _, insets ->
             val bars = insets.getInsets(
                 WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.displayCutout()
             )
             val ime = insets.getInsets(WindowInsetsCompat.Type.ime())
-            v.setPadding(bars.left, bars.top, bars.right, maxOf(bars.bottom, ime.bottom))
+            content.setPadding(bars.left, bars.top, bars.right, maxOf(bars.bottom, ime.bottom))
+            statusScrim.updateLayoutParams { height = bars.top }
+            navScrim.updateLayoutParams { height = bars.bottom }
             WindowInsetsCompat.CONSUMED
         }
     }
@@ -275,21 +299,22 @@ class MainActivity : ComponentActivity() {
         }
     }
 
-    /** Receives the page background colour from [PAGE_SCRIPT]. */
+    /** Receives the page's edge colours from [PAGE_SCRIPT]. */
     inner class Bridge {
         @JavascriptInterface
-        fun setPageColor(css: String) {
-            val color = parseCssColor(css) ?: return
-            runOnUiThread { tintSystemBars(color) }
+        fun setBarColors(top: String, bottom: String) {
+            val topColor = parseCssColor(top) ?: return
+            val bottomColor = parseCssColor(bottom) ?: topColor
+            runOnUiThread { if (!errorView.isVisible) tintSystemBars(topColor, bottomColor) }
         }
     }
 
-    private fun tintSystemBars(color: Int) {
-        root.setBackgroundColor(color)
-        val light = ColorUtils.calculateLuminance(color) > 0.5
+    private fun tintSystemBars(top: Int, bottom: Int = top) {
+        statusScrim.setBackgroundColor(top)
+        navScrim.setBackgroundColor(bottom)
         WindowCompat.getInsetsController(window, window.decorView).apply {
-            isAppearanceLightStatusBars = light
-            isAppearanceLightNavigationBars = light
+            isAppearanceLightStatusBars = ColorUtils.calculateLuminance(top) > 0.5
+            isAppearanceLightNavigationBars = ColorUtils.calculateLuminance(bottom) > 0.5
         }
     }
 
