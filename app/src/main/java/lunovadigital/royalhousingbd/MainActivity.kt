@@ -414,7 +414,9 @@ class MainActivity : ComponentActivity() {
     private fun isOnline(): Boolean {
         val cm = getSystemService<ConnectivityManager>() ?: return false
         val caps = cm.getNetworkCapabilities(cm.activeNetwork) ?: return false
-        return caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+        // VALIDATED, not just INTERNET: an always-on VPN reports INTERNET even with no
+        // underlying connection.
+        return caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)
     }
 
     private fun isOwnUrl(uri: Uri): Boolean {
