@@ -512,12 +512,18 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    /**
+     * A real (non-VPN) network with validated internet. An always-on VPN keeps
+     * reporting INTERNET, even VALIDATED, after the connection underneath is gone.
+     */
+    @Suppress("DEPRECATION") // allNetworks: the only way to see the networks under a VPN
     private fun isOnline(): Boolean {
         val cm = getSystemService<ConnectivityManager>() ?: return false
-        val caps = cm.getNetworkCapabilities(cm.activeNetwork) ?: return false
-        // VALIDATED, not just INTERNET: an always-on VPN reports INTERNET even with no
-        // underlying connection.
-        return caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)
+        return cm.allNetworks.any { network ->
+            val caps = cm.getNetworkCapabilities(network) ?: return@any false
+            !caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN) &&
+                caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)
+        }
     }
 
     private fun isOwnUrl(uri: Uri): Boolean {
