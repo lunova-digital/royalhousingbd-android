@@ -1,0 +1,8 @@
+<resources>
+    <color name="bg">#F7F4EE</color>
+    <color name="fg">#0F172A</color>
+    <color name="fg_muted">#64748B</color>
+    <color name="gold">#B8893B</color>
+    <color name="accent">#0F5132</color>
+    <color name="icon_bg">#FAF8F5</color>
+</resources>
