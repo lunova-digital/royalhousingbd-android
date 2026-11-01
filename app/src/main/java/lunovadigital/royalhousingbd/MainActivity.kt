@@ -114,6 +114,8 @@ class MainActivity : ComponentActivity() {
     private var firstContentShown = false
     private var mainFrameError = false
     private var loading = false
+    /** Where the in-flight navigation is heading, so a retry goes there (not the old page). */
+    private var pendingUrl: String? = null
     private val stallTimeout = Runnable {
         webView.stopLoading()
         mainFrameError = true
@@ -277,7 +279,10 @@ class MainActivity : ComponentActivity() {
         override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean {
             val uri = request.url
             if (isOwnUrl(uri)) {
-                if (request.isForMainFrame) navigationStarted()
+                if (request.isForMainFrame) {
+                    pendingUrl = uri.toString()
+                    navigationStarted()
+                }
                 return false
             }
             openExternal(uri)
@@ -292,6 +297,7 @@ class MainActivity : ComponentActivity() {
             view.evaluateJavascript(PAGE_SCRIPT, null)
             if (inShell()) return // the shell reports when it has painted (Bridge.shellReady)
             handler.removeCallbacks(stallTimeout)
+            if (!mainFrameError) pendingUrl = null
             if (!mainFrameError) markContentShown()
         }
 
@@ -409,6 +415,7 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun load(url: String) {
+        pendingUrl = url
         navigationStarted()
         webView.loadUrl(url)
     }
@@ -487,7 +494,8 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun retry() {
-        val url = coldStartTarget ?: webView.url?.takeUnless { it.isEmpty() || it == "about:blank" }
+        val url = pendingUrl ?: coldStartTarget
+            ?: webView.url?.takeUnless { it.isEmpty() || it == "about:blank" }
         if (url == null) {
             errorView.isVisible = false
             return load(HOME_URL)
