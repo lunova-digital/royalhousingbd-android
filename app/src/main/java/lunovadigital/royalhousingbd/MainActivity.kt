@@ -44,6 +44,7 @@ import androidx.core.view.isVisible
 import androidx.core.view.updateLayoutParams
 import androidx.swiperefreshlayout.widget.SwipeRefreshLayout
 import androidx.webkit.WebSettingsCompat
+import androidx.webkit.WebViewCompat
 import androidx.webkit.WebViewFeature
 
 class MainActivity : ComponentActivity() {
@@ -236,6 +237,13 @@ class MainActivity : ComponentActivity() {
         // The site ships its own dark theme; never let Chromium auto-invert it.
         if (WebViewFeature.isFeatureSupported(WebViewFeature.ALGORITHMIC_DARKENING)) {
             WebSettingsCompat.setAlgorithmicDarkeningAllowed(webView.settings, false)
+        }
+
+        // Page transitions must be in place before each page's first render.
+        if (WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT)) {
+            val script = resources.openRawResource(R.raw.page_transitions)
+                .bufferedReader().use { it.readText() }
+            WebViewCompat.addDocumentStartJavaScript(webView, script, setOf("https://$HOST"))
         }
 
         webView.isHapticFeedbackEnabled = true
