@@ -46,6 +46,7 @@ import androidx.swiperefreshlayout.widget.SwipeRefreshLayout
 import androidx.webkit.WebSettingsCompat
 import androidx.webkit.WebViewCompat
 import androidx.webkit.WebViewFeature
+import org.json.JSONObject
 
 class MainActivity : ComponentActivity() {
 
@@ -122,7 +123,13 @@ class MainActivity : ComponentActivity() {
 
     private val backCallback = object : OnBackPressedCallback(false) {
         override fun handleOnBackPressed() {
-            if (webView.canGoBack()) webView.goBack()
+            val history = webView.copyBackForwardList()
+            val previous = history.getItemAtIndex(history.currentIndex - 1)?.url ?: return
+            // Slide the previous page's skeleton in right away; the real page fills it.
+            // goBackOrForward(-1), not goBack(): goBack() may skip entries Chromium deems
+            // "skippable" (no user gesture), landing somewhere other than the skeleton
+            // we drew.
+            showSkeleton(previous, "back") { webView.goBackOrForward(-1) }
         }
     }
 
@@ -241,18 +248,21 @@ class MainActivity : ComponentActivity() {
             WebSettingsCompat.setAlgorithmicDarkeningAllowed(webView.settings, false)
         }
 
-        // Page transitions must be in place before each page's first render.
+        // Page transitions and skeletons must be in place before each page's first render.
         if (WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT)) {
-            val script = resources.openRawResource(R.raw.page_transitions)
-                .bufferedReader().use { it.readText() }
-            WebViewCompat.addDocumentStartJavaScript(webView, script, setOf("https://$HOST"))
+            for (script in listOf(R.raw.page_transitions, R.raw.skeleton)) {
+                WebViewCompat.addDocumentStartJavaScript(webView, rawText(script), setOf("https://$HOST"))
+            }
         }
 
         webView.isHapticFeedbackEnabled = true
         webView.addJavascriptInterface(Bridge(), "AppBridge")
         webView.webViewClient = Client()
         webView.webChromeClient = Chrome()
-        webView.setDownloadListener { url, _, _, _, _ -> openExternal(Uri.parse(url)) }
+        webView.setDownloadListener { url, _, _, _, _ ->
+            hideSkeleton() // the navigation turned into a download; the page stays
+            openExternal(Uri.parse(url))
+        }
     }
 
     private inner class Client : WebViewClient() {
@@ -271,8 +281,8 @@ class MainActivity : ComponentActivity() {
         }
 
         override fun onPageCommitVisible(view: WebView, url: String?) {
-            handler.removeCallbacks(stallTimeout)
             view.evaluateJavascript(PAGE_SCRIPT, null)
+            handler.removeCallbacks(stallTimeout)
             if (!mainFrameError) markContentShown()
         }
 
@@ -287,6 +297,7 @@ class MainActivity : ComponentActivity() {
             }
             markContentShown()
             CookieManager.getInstance().flush()
+
         }
 
         override fun doUpdateVisitedHistory(view: WebView, url: String?, isReload: Boolean) {
@@ -379,6 +390,19 @@ class MainActivity : ComponentActivity() {
         webView.loadUrl(url)
     }
 
+    /** Lays [url]'s skeleton over the current page (see res/raw/skeleton.js), then runs [then]. */
+    private fun showSkeleton(url: String, motion: String, then: () -> Unit) {
+        webView.evaluateJavascript(
+            "window.__rhSkeleton && __rhSkeleton.show(${JSONObject.quote(url)}, '$motion')"
+        ) { then() }
+    }
+
+    private fun hideSkeleton() {
+        webView.evaluateJavascript("window.__rhSkeleton && __rhSkeleton.hide()", null)
+    }
+
+    private fun rawText(id: Int) = resources.openRawResource(id).bufferedReader().use { it.readText() }
+
     private fun showProgress(show: Boolean) {
         if (show) {
             if (progress.isVisible && progress.alpha == 1f) return
@@ -404,6 +428,7 @@ class MainActivity : ComponentActivity() {
         )
         tintSystemBars(getColor(R.color.bg))
         errorView.isVisible = true
+        hideSkeleton()
         loading = false
         swipe.isRefreshing = false
         showProgress(false)
@@ -411,13 +436,20 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun retry() {
-        errorView.isVisible = false
-        val url = webView.url
-        if (url.isNullOrEmpty() || url == "about:blank") {
-            load(HOME_URL)
-        } else {
-            navigationStarted()
-            webView.reload()
+        val url = webView.url?.takeUnless { it.isEmpty() || it == "about:blank" }
+        if (url == null) {
+            errorView.isVisible = false
+            return load(HOME_URL)
+        }
+        // Skeleton first, then reveal it from under the error screen.
+        showSkeleton(url, "none") {
+            errorView.isVisible = false
+            if (url != webView.url) {
+                load(url)
+            } else {
+                navigationStarted()
+                webView.reload()
+            }
         }
     }
 
@@ -464,7 +496,10 @@ class MainActivity : ComponentActivity() {
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
-        intent.data?.takeIf(::isOwnUrl)?.let { load(it.toString()) }
+        intent.data?.takeIf(::isOwnUrl)?.let { uri ->
+            val url = uri.toString()
+            showSkeleton(url, "forward") { load(url) }
+        }
     }
 
     override fun onSaveInstanceState(outState: Bundle) {
