@@ -51,8 +51,8 @@ import org.json.JSONObject
 class MainActivity : ComponentActivity() {
 
     companion object {
-        private const val HOME_URL = "https://rs.lunovadigital.net/"
-        private const val HOST = "rs.lunovadigital.net"
+        private const val HOME_URL = "https://royalhousingbd.com/"
+        private const val HOST = "royalhousingbd.com"
         private const val SPLASH_MAX_MS = 4_000L
         // With a VPN up, "offline" requests hang instead of failing fast; give up after this.
         private const val STALL_TIMEOUT_MS = 20_000L

@@ -1,4 +1,4 @@
-// Skeleton loaders for rs.lunovadigital.net, one per page type.
+// Skeleton loaders for royalhousingbd.com, one per page type.
 //
 // Injected at document start into every page. The moment a navigation starts
 // (link tap, form submit, or the app's back button), a skeleton of the *target*
