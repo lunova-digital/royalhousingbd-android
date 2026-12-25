@@ -5,3 +5,8 @@ local.properties
 *.iml
 .kotlin/
 captures/
+
+# Release signing: never commit a key or its passwords
+keystore.properties
+*.jks
+*.keystore

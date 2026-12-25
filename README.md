@@ -21,7 +21,7 @@ The site address is `HOME_URL` in `app/src/main/java/lunovadigital/royalhousingb
 
 No keystore is stored in this repository, and the release build type has no signing configuration. Create your own upload key, keep it and its passwords somewhere safe (losing it means you cannot update the app), and sign the bundle with Android Studio (*Build → Generate Signed Bundle*) or add a `signingConfig` that reads the key from `local.properties` or environment variables. Never commit it.
 
-Publishing needs a Google Play Console account owned by you. Raise `versionCode` (and `versionName`) in `app/build.gradle.kts` for every release.
+Publishing needs a Google Play Console account owned by you. The full, step-by-step procedure (create the key, sign, store listing, rollout) is in [RELEASE.md](RELEASE.md).
 
 ## iOS
 
