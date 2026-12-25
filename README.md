@@ -1,6 +1,6 @@
 # Royal Housing BD: Android app
 
-A small native Android app (Kotlin) that shows the Royal Housing BD website, <https://royalhousingbd.com>, in a full-screen `WebView`. It has no business logic of its own: every change to the website appears in the app. The website, admin panel and documentation live in the `royahousingbd` repository.
+A small native Android app (Kotlin) that shows the Royal Housing BD website, <https://royalhousingbd.com>, in a full-screen `WebView`. It has no business logic of its own: every change to the website appears in the app. The website, admin panel and documentation live in the [`royalhousingbd`](https://github.com/lunova-digital/royalhousingbd) repository.
 
 - Package: `lunovadigital.royalhousingbd` · version `1.2` (code 3)
 - minSdk 26, targetSdk/compileSdk 36, Kotlin, Java 17
